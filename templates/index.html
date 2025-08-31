@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="hr">
+<head>
+  <meta charset="utf-8" />
+  <title>Task Manager</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"/>
+  <style>
+    body { font-family: Arial, sans-serif; }
+  </style>
+</head>
+<body class="bg-light">
+  <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+  <div class="container-fluid">
+    <a class="navbar-brand" href="/">Task Manager</a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav"
+      aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="navbarNav">
+      <ul class="navbar-nav">
+        <li class="nav-item">
+          <a class="nav-link" href="/">Obaveze</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link" href="/groups">Odabir grupa</a>
+        </li>
+      </ul>
+    </div>
+  </div>
+</nav>
+<div class="container py-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h3>Dobrodošao, {{ username }}</h3>
+    <div>
+      <a href="/logout" class="btn btn-outline-secondary btn-sm">Logout</a>
+    </div>
+  </div>
+
+  <form id="addForm" class="mb-3">
+    <div class="input-group">
+      <input id="title" name="title" class="form-control" placeholder="Nova obaveza..." required />
+      <button class="btn btn-primary" type="submit">Dodaj</button>
+    </div>
+  </form>
+
+  <ul id="tasks" class="list-group">
+    {% for t in tasks %}
+      <li class="list-group-item d-flex justify-content-between align-items-center" data-id="{{ t.id }}">
+        <div>
+          <input class="form-check-input me-2 toggle" type="checkbox" {% if t.done == "1" %}checked{% endif %}/>
+          <span class="{% if t.done == '1' %}text-decoration-line-through text-muted{% endif %}">{{ t.title }}</span>
+        </div>
+        <button class="btn btn-sm btn-danger delete">Obriši</button>
+      </li>
+    {% endfor %}
+  </ul>
+
+  <p class="mt-3 text-muted"></p>
+</div>
+
+<script>
+const session = document.cookie.split('; ').find(r=>r.startsWith('session='))?.split('=')[1] || '';
+const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
+const ws = new WebSocket(`${wsProto}://${location.host}/ws`);
+
+ws.addEventListener('open', ()=> {
+  ws.send(JSON.stringify({session}));
+});
+
+ws.addEventListener('message', e => {
+  try {
+    const msg = JSON.parse(e.data);
+    if (msg.action === 'init') {
+      const ul = document.getElementById('tasks');
+      ul.innerHTML = "";
+      msg.tasks.forEach(addTaskToDOM);
+    } else if (msg.action === 'add') {
+      addTaskToDOM(msg.task);
+    } else if (msg.action === 'update') {
+      updateTaskDOM(msg.task);
+    } else if (msg.action === 'delete') {
+      removeTaskDOM(msg.task_id);
+    } else if (msg.error) {
+      console.warn("WS error:", msg.error);
+    }
+  } catch (err) {
+    console.error("WS parse error", err);
+  }
+});
+
+function addTaskToDOM(t) {
+  const ul = document.getElementById('tasks');
+  if (ul.querySelector(`[data-id="${t.id}"]`)) return;
+  const li = document.createElement('li');
+  li.className = "list-group-item d-flex justify-content-between align-items-center";
+  li.dataset.id = t.id;
+  li.innerHTML = `
+    <div>
+      <input class="form-check-input me-2 toggle" type="checkbox" ${t.done === "1" ? "checked" : ""} />
+      <span class="${t.done === "1" ? "text-decoration-line-through text-muted" : ""}">${t.title}</span>
+    </div>
+    <button class="btn btn-sm btn-danger delete">Obriši</button>
+  `;
+  ul.prepend(li);
+}
+
+function updateTaskDOM(t) {
+  const li = document.querySelector(`[data-id="${t.id}"]`);
+  if (!li) return;
+  const chk = li.querySelector('.toggle');
+  const span = li.querySelector('span');
+  if (t.done === "1") {
+    chk.checked = true;
+    span.classList.add("text-decoration-line-through","text-muted");
+  } else {
+    chk.checked = false;
+    span.classList.remove("text-decoration-line-through","text-muted");
+  }
+}
+
+function removeTaskDOM(id) {
+  const li = document.querySelector(`[data-id="${id}"]`);
+  if (li) li.remove();
+}
+
+// ----- Form submit -----
+document.getElementById('addForm').addEventListener('submit', async (e)=>{
+  e.preventDefault();
+  const title = document.getElementById('title').value.trim();
+  if (!title) return;
+
+  const fd = new FormData();
+  fd.append('title', title);
+  fd.append('description','');
+
+  const res = await fetch('/api/tasks', {method:'POST', body: fd});
+  const j = await res.json();
+  if (j.ok) {
+    // odmah dodaj u DOM
+    addTaskToDOM(j.task);
+    document.getElementById('title').value = '';
+  } else {
+    alert('Greška pri dodavanju');
+  }
+});
+
+// ----- Toggle i delete -----
+document.getElementById('tasks').addEventListener('click', async (e)=>{
+  if (e.target.classList.contains('toggle')) {
+    const li = e.target.closest('li');
+    const id = li.dataset.id;
+    await fetch(`/api/tasks/${id}/toggle`, {method:'POST'});
+    // update DOM odmah
+    const span = li.querySelector('span');
+    if (e.target.checked) {
+      span.classList.add("text-decoration-line-through","text-muted");
+    } else {
+      span.classList.remove("text-decoration-line-through","text-muted");
+    }
+  } else if (e.target.classList.contains('delete')) {
+    const li = e.target.closest('li');
+    const id = li.dataset.id;
+    if (!confirm('Obriši ovu obavezu?')) return;
+    await fetch(`/api/tasks/${id}/delete`, {method:'POST'});
+    // ukloni iz DOM odmah
+    li.remove();
+  }
+});
+</script>
+</body>
+</html>
